@@ -1,0 +1,164 @@
+//@version=5
+indicator("Bounce Zones - Mean Reversion with Trend & Liquidity", shorttitle="BounceZones", overlay=true, max_lines_count=200, max_labels_count=200)
+
+// ============================================================================
+// INPUTS
+// ============================================================================
+grpTrend = "Trend Ribbon"
+maType   = input.string("EMA", "Trend MA Type", options=["EMA","SMA","VWAP","HMA","DEMA"], group=grpTrend)
+maLen    = input.int(200, "Trend MA Length", minval=2, group=grpTrend)
+mtfTrend = input.timeframe("", "Trend MTF (blank = chart)", group=grpTrend)
+showRibbon = input.bool(true, "Show Trend Ribbon", group=grpTrend)
+
+grpSig = "Signals"
+devLen   = input.int(20, "Deviation Basis Length", minval=2, group=grpSig)
+mult1    = input.float(1.5, "Tier 1 Multiplier (circles)", step=0.1, group=grpSig)
+mult2    = input.float(2.5, "Tier 2 Multiplier (triangles)", step=0.1, group=grpSig)
+mult3    = input.float(3.5, "Tier 3 Multiplier (diamonds)", step=0.1, group=grpSig)
+showT1   = input.bool(true, "Show Tier 1", group=grpSig)
+showT2   = input.bool(true, "Show Tier 2", group=grpSig)
+showT3   = input.bool(true, "Show Tier 3", group=grpSig)
+project  = input.bool(true, "Project next-signal levels right", group=grpSig)
+
+grpLiq = "Liquidity Levels"
+tfHigh   = input.timeframe("D", "Major Liquidity TF (solid)", group=grpLiq)
+tfLow    = input.timeframe("240", "Minor Liquidity TF (dashed)", group=grpLiq)
+liqLook  = input.int(20, "Lookback bars for swing pools", minval=2, group=grpLiq)
+showLiq  = input.bool(true, "Show Liquidity Targets", group=grpLiq)
+
+grpRisk = "Risk"
+rr       = input.float(1.0, "Risk:Reward (SL = TP_dist * RR)", step=0.1, group=grpRisk)
+showSL   = input.bool(true, "Show SL guide on signal", group=grpRisk)
+
+// ============================================================================
+// TREND RIBBON
+// ============================================================================
+f_ma(src, len, t) =>
+    t == "SMA"  ? ta.sma(src, len) :
+     t == "HMA" ? ta.hma(src, len) :
+     t == "DEMA"? 2*ta.ema(src,len) - ta.ema(ta.ema(src,len), len) :
+     t == "VWAP"? ta.vwap(src) :
+     ta.ema(src, len)
+
+trendSrcRaw = f_ma(close, maLen, maType)
+trendMA = request.security(syminfo.tickerid, mtfTrend == "" ? timeframe.period : mtfTrend, trendSrcRaw, lookahead=barmerge.lookahead_off)
+isBull = close > trendMA
+isBear = close < trendMA
+
+ribbonCol = isBull ? color.new(color.green, 70) : color.new(color.red, 70)
+plot(showRibbon ? trendMA : na, "Trend MA", color=ribbonCol, linewidth=3)
+
+// ============================================================================
+// DEVIATION / SIGNAL LEVELS
+// ============================================================================
+basis = ta.sma(close, devLen)
+dev   = ta.stdev(close, devLen)
+
+upper1 = basis + dev*mult1
+lower1 = basis - dev*mult1
+upper2 = basis + dev*mult2
+lower2 = basis - dev*mult2
+upper3 = basis + dev*mult3
+lower3 = basis - dev*mult3
+
+// Project right
+plot(project ? upper1 : na, "U1", color=color.new(color.red,60), style=plot.style_circles, offset=1)
+plot(project ? lower1 : na, "L1", color=color.new(color.green,60), style=plot.style_circles, offset=1)
+plot(project ? upper2 : na, "U2", color=color.new(color.red,40), style=plot.style_circles, offset=1)
+plot(project ? lower2 : na, "L2", color=color.new(color.green,40), style=plot.style_circles, offset=1)
+plot(project ? upper3 : na, "U3", color=color.new(color.red,20), style=plot.style_circles, offset=1)
+plot(project ? lower3 : na, "L3", color=color.new(color.green,20), style=plot.style_circles, offset=1)
+
+// Crosses (stretched-from-mean)
+buy1  = showT1 and isBull and ta.crossunder(low, lower1)
+sell1 = showT1 and isBear and ta.crossover(high, upper1)
+buy2  = showT2 and isBull and ta.crossunder(low, lower2)
+sell2 = showT2 and isBear and ta.crossover(high, upper2)
+buy3  = showT3 and isBull and ta.crossunder(low, lower3)
+sell3 = showT3 and isBear and ta.crossover(high, upper3)
+
+// ============================================================================
+// LIQUIDITY POOLS (highs/lows from higher TFs)
+// ============================================================================
+hiMajor = request.security(syminfo.tickerid, tfHigh, ta.highest(high, liqLook)[1], lookahead=barmerge.lookahead_off)
+loMajor = request.security(syminfo.tickerid, tfHigh, ta.lowest(low, liqLook)[1],  lookahead=barmerge.lookahead_off)
+hiMinor = request.security(syminfo.tickerid, tfLow,  ta.highest(high, liqLook)[1], lookahead=barmerge.lookahead_off)
+loMinor = request.security(syminfo.tickerid, tfLow,  ta.lowest(low, liqLook)[1],  lookahead=barmerge.lookahead_off)
+
+// Nearest untouched liquidity above/below
+f_above(price, lvl) => not na(lvl) and lvl > price ? lvl : na
+f_below(price, lvl) => not na(lvl) and lvl < price ? lvl : na
+
+upMajor = f_above(close, hiMajor)
+upMinor = f_above(close, hiMinor)
+dnMajor = f_below(close, loMajor)
+dnMinor = f_below(close, loMinor)
+
+// pick nearest above
+nearestAbove = na(upMajor) ? upMinor : (na(upMinor) ? upMajor : (math.abs(upMajor-close) < math.abs(upMinor-close) ? upMajor : upMinor))
+nearestBelow = na(dnMajor) ? dnMinor : (na(dnMinor) ? dnMajor : (math.abs(dnMajor-close) < math.abs(dnMinor-close) ? dnMajor : dnMinor))
+
+aboveIsMajor = nearestAbove == upMajor
+belowIsMajor = nearestBelow == dnMajor
+
+var line lnAbove = na
+var label lbAbove = na
+var line lnBelow = na
+var label lbBelow = na
+
+if showLiq
+    line.delete(lnAbove)
+    label.delete(lbAbove)
+    line.delete(lnBelow)
+    label.delete(lbBelow)
+    if not na(nearestAbove)
+        lnAbove := line.new(bar_index-50, nearestAbove, bar_index+5, nearestAbove, color=color.orange, style=aboveIsMajor?line.style_solid:line.style_dashed, width=2)
+        lbAbove := label.new(bar_index+5, nearestAbove, "Liquidity Target " + str.tostring(nearestAbove, format.mintick), style=label.style_label_left, color=color.new(color.orange,80), textcolor=color.white, size=size.small)
+    if not na(nearestBelow)
+        lnBelow := line.new(bar_index-50, nearestBelow, bar_index+5, nearestBelow, color=color.orange, style=belowIsMajor?line.style_solid:line.style_dashed, width=2)
+        lbBelow := label.new(bar_index+5, nearestBelow, "Liquidity Target " + str.tostring(nearestBelow, format.mintick), style=label.style_label_left, color=color.new(color.orange,80), textcolor=color.white, size=size.small)
+
+// ============================================================================
+// FILTER: no-target rule
+// ============================================================================
+hasTargetUp   = not na(nearestAbove)
+hasTargetDown = not na(nearestBelow)
+
+buy1f  = buy1  and hasTargetUp
+buy2f  = buy2  and hasTargetUp
+buy3f  = buy3  and hasTargetUp
+sell1f = sell1 and hasTargetDown
+sell2f = sell2 and hasTargetDown
+sell3f = sell3 and hasTargetDown
+
+// ============================================================================
+// PLOT SIGNALS
+// ============================================================================
+plotshape(buy1f,  "Buy T1",  style=shape.circle,        location=location.belowbar, color=color.new(color.green,0),  size=size.tiny)
+plotshape(sell1f, "Sell T1", style=shape.circle,        location=location.abovebar, color=color.new(color.red,0),    size=size.tiny)
+plotshape(buy2f,  "Buy T2",  style=shape.triangleup,    location=location.belowbar, color=color.new(color.green,0),  size=size.small)
+plotshape(sell2f, "Sell T2", style=shape.triangledown,  location=location.abovebar, color=color.new(color.red,0),    size=size.small)
+plotshape(buy3f,  "Buy T3",  style=shape.diamond,       location=location.belowbar, color=color.new(color.lime,0),   size=size.normal)
+plotshape(sell3f, "Sell T3", style=shape.diamond,       location=location.abovebar, color=color.new(color.maroon,0), size=size.normal)
+
+// ============================================================================
+// SL GUIDE (1:1 RR by default)
+// ============================================================================
+anyBuy  = buy1f or buy2f or buy3f
+anySell = sell1f or sell2f or sell3f
+
+if showSL and anyBuy and not na(nearestAbove)
+    tpDist = nearestAbove - close
+    sl = close - tpDist*rr
+    label.new(bar_index, sl, "SL " + str.tostring(sl, format.mintick), style=label.style_label_up, color=color.new(color.red,70), textcolor=color.white, size=size.small)
+
+if showSL and anySell and not na(nearestBelow)
+    tpDist = close - nearestBelow
+    sl = close + tpDist*rr
+    label.new(bar_index, sl, "SL " + str.tostring(sl, format.mintick), style=label.style_label_down, color=color.new(color.red,70), textcolor=color.white, size=size.small)
+
+// ============================================================================
+// ALERTS
+// ============================================================================
+alertcondition(anyBuy,  "Buy Signal",  "BounceZones BUY")
+alertcondition(anySell, "Sell Signal", "BounceZones SELL")
